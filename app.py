@@ -5,9 +5,13 @@ import streamlit as st
 from pipeline import (
     DB_PATH,
     connect,
+    init_db,
     run_pipeline,
     get_summary,
     get_exceptions,
+    record_exception_action,
+    get_exception_action_status,
+    get_action_history,
 )
 
 
@@ -20,6 +24,11 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+
+# Create any newly introduced tables when the app starts, including
+# when an existing database file is already present.
+init_db()
 
 
 # ---------------------------------------------------------------------
@@ -449,6 +458,96 @@ else:
             "Calculated financial impact",
             f"${float(record.get('impact_usd', 0) or 0):,.2f}",
         )
+
+    # -------------------------------------------------------------
+    # Operational actions and persistent audit history
+    # -------------------------------------------------------------
+    st.markdown("### Exception actions")
+
+    exception_key = str(record.get("exception_key", ""))
+    order_id = record.get("order_id")
+    current_action_state = get_exception_action_status(exception_key)
+    current_status = current_action_state["status"]
+
+    status_col, updated_col = st.columns([1, 2])
+    status_col.info(f"**Current workflow status:** {current_status}")
+    if current_action_state["updated_at"]:
+        updated_col.caption(
+            f"Last action recorded: {current_action_state['updated_at']}"
+        )
+    else:
+        updated_col.caption("No operational action has been recorded yet.")
+
+    action_note = st.text_input(
+        "Action note (optional)",
+        placeholder="Add a short reason or next step...",
+        key=f"action_note_{exception_key}",
+    )
+
+    action1, action2, action3 = st.columns(3)
+
+    if action1.button(
+        "Approve Dispute",
+        key=f"approve_dispute_{exception_key}",
+        width="stretch",
+    ):
+        record_exception_action(
+            exception_key,
+            order_id,
+            "Approve Dispute",
+            action_note,
+        )
+        st.success("Dispute approval saved to the audit history.")
+        st.rerun()
+
+    if action2.button(
+        "Mark Resolved",
+        key=f"mark_resolved_{exception_key}",
+        width="stretch",
+    ):
+        record_exception_action(
+            exception_key,
+            order_id,
+            "Mark Resolved",
+            action_note,
+        )
+        st.success("Exception marked as resolved.")
+        st.rerun()
+
+    if action3.button(
+        "Escalate",
+        key=f"escalate_{exception_key}",
+        width="stretch",
+    ):
+        record_exception_action(
+            exception_key,
+            order_id,
+            "Escalate",
+            action_note,
+        )
+        st.warning("Exception escalation saved.")
+        st.rerun()
+
+    st.markdown("**Action history / audit log**")
+    action_history = get_action_history(exception_key)
+    if action_history:
+        history_df = pd.DataFrame(action_history)
+        history_df = history_df.rename(
+            columns={
+                "action": "Action",
+                "previous_status": "Previous status",
+                "new_status": "New status",
+                "note": "Note",
+                "acted_at": "Timestamp (UTC)",
+            }
+        )
+        st.dataframe(
+            history_df,
+            hide_index=True,
+            width="stretch",
+        )
+    else:
+        st.caption("No actions recorded for this exception yet.")
 
 
 # ---------------------------------------------------------------------

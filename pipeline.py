@@ -90,6 +90,20 @@ def init_db(db_path=DB_PATH):
             summary TEXT NOT NULL,
             details_json TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS exception_actions(
+            action_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            exception_key TEXT NOT NULL,
+            order_id TEXT,
+            action TEXT NOT NULL,
+            previous_status TEXT NOT NULL,
+            new_status TEXT NOT NULL,
+            note TEXT,
+            acted_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_exception_actions_key
+        ON exception_actions(exception_key);
         """)
 
 
@@ -873,6 +887,102 @@ def get_exceptions(db_path=DB_PATH):
                 FROM exceptions
                 ORDER BY impact_usd DESC, exception_type
                 """
+            )
+        ]
+
+
+# ---------------------------------------------------------
+# EXCEPTION ACTIONS / AUDIT HISTORY
+# ---------------------------------------------------------
+
+ALLOWED_EXCEPTION_ACTIONS = {
+    "Approve Dispute": "Dispute Approved",
+    "Mark Resolved": "Resolved",
+    "Escalate": "Escalated",
+}
+
+
+def record_exception_action(
+    exception_key: str,
+    order_id: str | None,
+    action: str,
+    note: str = "",
+    db_path=DB_PATH,
+):
+    """Persist an operational action without changing reconciliation data."""
+    if action not in ALLOWED_EXCEPTION_ACTIONS:
+        raise ValueError(f"Unsupported exception action: {action}")
+
+    new_status = ALLOWED_EXCEPTION_ACTIONS[action]
+
+    with connect(db_path) as con:
+        latest = con.execute(
+            """
+            SELECT new_status
+            FROM exception_actions
+            WHERE exception_key = ?
+            ORDER BY action_id DESC
+            LIMIT 1
+            """,
+            (exception_key,),
+        ).fetchone()
+
+        previous_status = latest["new_status"] if latest else "Open"
+
+        con.execute(
+            """
+            INSERT INTO exception_actions
+            (exception_key, order_id, action, previous_status,
+             new_status, note, acted_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                exception_key,
+                order_id,
+                action,
+                previous_status,
+                new_status,
+                note.strip(),
+                datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            ),
+        )
+
+    return new_status
+
+
+def get_exception_action_status(exception_key: str, db_path=DB_PATH):
+    """Return the latest workflow status for one exception."""
+    with connect(db_path) as con:
+        row = con.execute(
+            """
+            SELECT new_status, acted_at
+            FROM exception_actions
+            WHERE exception_key = ?
+            ORDER BY action_id DESC
+            LIMIT 1
+            """,
+            (exception_key,),
+        ).fetchone()
+
+    if row is None:
+        return {"status": "Open", "updated_at": None}
+
+    return {"status": row["new_status"], "updated_at": row["acted_at"]}
+
+
+def get_action_history(exception_key: str, db_path=DB_PATH):
+    """Return the chronological audit history for one exception."""
+    with connect(db_path) as con:
+        return [
+            dict(row)
+            for row in con.execute(
+                """
+                SELECT action, previous_status, new_status, note, acted_at
+                FROM exception_actions
+                WHERE exception_key = ?
+                ORDER BY action_id DESC
+                """,
+                (exception_key,),
             )
         ]
 
