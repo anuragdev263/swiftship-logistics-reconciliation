@@ -1,0 +1,5 @@
+.venv/
+__pycache__/
+*.pyc
+swiftship.db
+.streamlit/secrets.toml
